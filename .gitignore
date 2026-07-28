@@ -1,0 +1,46 @@
+# --- dependencies & build output -------------------------------------------
+node_modules/
+app/dist/
+deploy/
+
+# --- secrets ----------------------------------------------------------------
+# server/.env holds the database password, JWT secret and the seeded admin
+# password. app/.env is local dev config. The .example / .production files are
+# safe and ARE tracked - they contain no credentials.
+.env
+.env.local
+.env.*.local
+server/.env
+app/.env
+DEPLOY-ENV.txt
+
+# --- database dumps ---------------------------------------------------------
+# These carry real rows including users.password_hash. Keep them out of a repo
+# that is shared with other people.
+ict-production-data.sql
+production-setup.sql
+*-data.sql
+
+# --- release artefacts ------------------------------------------------------
+*.zip
+
+# --- runtime uploads --------------------------------------------------------
+# Branch logos are uploaded by users and live on the server, not in source.
+server/uploads/*
+!server/uploads/.gitkeep
+
+# --- editor / OS ------------------------------------------------------------
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/settings.local.json
+
+# --- scratch ----------------------------------------------------------------
+*.log
+__*.html
+__*.mjs
+
+# stray test exports
+asdasdas.pdf
+dasdsadas.pdf
