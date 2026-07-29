@@ -98,10 +98,14 @@ live preview. Keep the two in step.
 
 `assetScanUrl` builds the scan target from `VITE_PUBLIC_BASE_URL`
 ([app/.env.production](app/.env.production)), falling back to the current origin
-when it is empty. The app is reachable on two domains in production, so the
-label host is pinned there rather than inferred — a printed sticker is permanent
-and must not depend on which domain the operator was signed in to. Dev leaves it
-unset so local labels point at localhost.
+when it is empty — which is how it currently runs, so labels carry
+`itasset.kdmworks.id`.
+
+Pin it again once a second domain is serving the app. A printed sticker is
+permanent, so the label host should not depend on which domain the operator
+happened to be signed in to; but pinning it to a name that does not resolve yet
+is worse, because every label leads nowhere. Dev leaves it unset either way, so
+local labels stay on localhost.
 
 ## Notes
 
