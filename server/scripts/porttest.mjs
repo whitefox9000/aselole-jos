@@ -9,6 +9,17 @@
  */
 import net from 'node:net';
 
+/**
+ * Hard stop. cPanel serialises operations on an application, so a script that
+ * hangs also blocks Stop and Restart - the whole app becomes unmanageable until
+ * the process dies. A socket timeout does not cover a stalled DNS lookup, so
+ * this guarantees an exit no matter where it gets stuck.
+ */
+const watchdog = setTimeout(() => {
+  console.error('\nwatchdog: giving up after 30s and exiting.');
+  process.exit(1);
+}, 30000);
+
 const targets = [
   ['supabase pooler', 'aws-0-ap-southeast-1.pooler.supabase.com', 5432],
   ['supabase pooler', 'aws-0-ap-southeast-1.pooler.supabase.com', 6543],
@@ -38,3 +49,5 @@ console.log(
   '\nIf 443 is OPEN but 5432 and 6543 are BLOCKED, this host firewalls outbound\n' +
     'PostgreSQL. Only the hosting provider can change that.',
 );
+
+clearTimeout(watchdog);

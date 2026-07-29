@@ -10,6 +10,15 @@ import 'dotenv/config';
 import net from 'node:net';
 import { Pool } from 'pg';
 
+/**
+ * Hard stop - see porttest.mjs. A hung script holds cPanel's per-application
+ * lock and blocks Stop and Restart along with it.
+ */
+const watchdog = setTimeout(() => {
+  console.error('\nwatchdog: giving up after 45s and exiting.');
+  process.exit(1);
+}, 45000);
+
 const line = (label, value) => console.log(`${label.padEnd(26)} ${value}`);
 
 console.log('--- environment ---');
@@ -126,4 +135,5 @@ try {
   }
 } finally {
   await pool.end().catch(() => {});
+  clearTimeout(watchdog);
 }
