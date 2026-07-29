@@ -61,10 +61,23 @@ if (origins.length) {
 app.use(express.json({ limit: '2mb' }));
 app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d' }));
 
+/**
+ * Written by build-deploy.mjs. Reported by /api/health so it is obvious whether
+ * an upload actually replaced what is running.
+ */
+let BUILD = 'dev';
+try {
+  BUILD = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'build-info.json'), 'utf8'),
+  ).builtAt;
+} catch {
+  /* running from source */
+}
+
 app.get('/api/health', async (_req, res) => {
   try {
     await pool.query('SELECT 1');
-    res.json({ status: 'ok', database: 'connected' });
+    res.json({ status: 'ok', database: 'connected', build: BUILD });
   } catch (error) {
     // A failed TCP connect arrives as an AggregateError whose own message is
     // empty, so report the code and the underlying errors too - otherwise the
@@ -74,6 +87,7 @@ app.get('/api/health', async (_req, res) => {
       : undefined;
     res.status(503).json({
       status: 'error',
+      build: BUILD,
       database: error.message || error.code || error.name || 'connection failed',
       code: error.code,
       host: error.address || error.hostname,

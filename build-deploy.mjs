@@ -50,6 +50,14 @@ if (fs.existsSync(uploadsSource)) {
 }
 fs.writeFileSync(path.join(uploadsTarget, '.gitkeep'), '');
 
+step('Stamping the build');
+// /api/health reports this, so "did my upload actually take effect?" is a
+// question the URL answers rather than a guess.
+fs.writeFileSync(
+  path.join(deploy, 'build-info.json'),
+  JSON.stringify({ builtAt: new Date().toISOString() }, null, 2),
+);
+
 step('Writing .env.example');
 fs.writeFileSync(
   path.join(deploy, '.env.example'),
