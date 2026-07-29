@@ -144,7 +144,7 @@ branchesRouter.post(
     const values = readBody(req.body || {});
     const fields = Object.keys(values);
     const result = await execute(
-      `INSERT INTO branches (${fields.join(', ')}) VALUES (${fields.map(() => '?').join(', ')})`,
+      `INSERT INTO branches (${fields.join(', ')}) VALUES (${fields.map(() => '?').join(', ')}) RETURNING id`,
       Object.values(values),
     );
     const row = await queryOne('SELECT * FROM branches WHERE id = ?', [

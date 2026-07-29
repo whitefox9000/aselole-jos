@@ -39,7 +39,7 @@ async function reserveSequence(conn, branchId, departmentId, categoryId) {
   await conn.execute(
     `INSERT INTO asset_code_counters (branch_id, department_id, category_id, next_seq)
      VALUES (?, ?, ?, 1)
-     ON DUPLICATE KEY UPDATE branch_id = branch_id`,
+     ON CONFLICT (branch_id, department_id, category_id) DO NOTHING`,
     [branchId, departmentId, categoryId],
   );
   const [[row]] = await conn.execute(
@@ -65,7 +65,7 @@ async function nextCategoryTag(conn, category) {
 
   const [rows] = await conn.execute(
     `SELECT asset_tag FROM assets
-      WHERE asset_tag LIKE ?
+      WHERE asset_tag ILIKE ?
       ORDER BY LENGTH(asset_tag) DESC, asset_tag DESC LIMIT 1`,
     [`${prefix}-%`],
   );
@@ -214,8 +214,10 @@ assetsRouter.get(
       params.push(req.query.status);
     }
     if (req.query.q) {
+      // ILIKE, not LIKE: Postgres LIKE is case-sensitive where MySQL's default
+      // collation was not, which would make the search stop finding "lenovo".
       where.push(
-        '(a.name LIKE ? OR a.asset_tag LIKE ? OR a.serial_number LIKE ? OR a.brand LIKE ? OR a.model LIKE ? OR a.holder_name LIKE ?)',
+        '(a.name ILIKE ? OR a.asset_tag ILIKE ? OR a.serial_number ILIKE ? OR a.brand ILIKE ? OR a.model ILIKE ? OR a.holder_name ILIKE ?)',
       );
       const like = `%${req.query.q}%`;
       params.push(like, like, like, like, like, like);
@@ -233,11 +235,13 @@ assetsRouter.get(
   '/summary',
   asyncHandler(async (_req, res) => {
     const [row] = await query(
+      // Postgres has no boolean arithmetic, so SUM(status = '...') is a
+      // filtered COUNT instead.
       `SELECT COUNT(*) AS total,
-              SUM(status = 'available')   AS available,
-              SUM(status = 'in_use')      AS in_use,
-              SUM(status = 'maintenance') AS maintenance,
-              SUM(status = 'retired')     AS retired
+              COUNT(*) FILTER (WHERE status = 'available')   AS available,
+              COUNT(*) FILTER (WHERE status = 'in_use')      AS in_use,
+              COUNT(*) FILTER (WHERE status = 'maintenance') AS maintenance,
+              COUNT(*) FILTER (WHERE status = 'retired')     AS retired
        FROM assets`,
     );
     res.json({ data: row });
@@ -282,7 +286,7 @@ assetsRouter.post(
            (asset_tag, qr_token, name, branch_id, category_id, department_id, status,
             holder_name, holder_department_id, brand, model, serial_number, location,
             purchase_date, purchase_cost, warranty_until, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         [
           assetTag,
           crypto.randomBytes(16).toString('hex'),

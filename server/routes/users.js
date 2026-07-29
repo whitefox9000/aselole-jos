@@ -83,7 +83,7 @@ usersRouter.post(
 
     const result = await execute(
       `INSERT INTO users (name, email, password_hash, role_id, branch_id, phone, job_title, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       [
         required(body.name, 'Name'),
         required(body.email, 'Email').toLowerCase(),
@@ -201,7 +201,7 @@ rolesRouter.post(
   asyncHandler(async (req, res) => {
     const values = readRoleBody(req.body || {});
     const result = await execute(
-      'INSERT INTO roles (name, slug, description, permissions) VALUES (?, ?, ?, ?)',
+      'INSERT INTO roles (name, slug, description, permissions) VALUES (?, ?, ?, ?) RETURNING id',
       [values.name, values.slug, values.description, values.permissions],
     );
     res.status(201).json({

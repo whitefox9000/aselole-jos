@@ -41,7 +41,7 @@ export function createCrudRouter({
       const result = await execute(
         `INSERT INTO ${table} (${fields.join(', ')}) VALUES (${fields
           .map(() => '?')
-          .join(', ')})`,
+          .join(', ')}) RETURNING id`,
         Object.values(values),
       );
       res.status(201).json({

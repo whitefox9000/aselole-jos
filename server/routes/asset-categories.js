@@ -114,7 +114,8 @@ assetCategoriesRouter.post(
 
     const id = await transaction(async (conn) => {
       const [result] = await conn.execute(
-        'INSERT INTO asset_categories (name, prefix, sort_order, is_active) VALUES (?, ?, ?, ?)',
+        `INSERT INTO asset_categories (name, prefix, sort_order, is_active)
+         VALUES (?, ?, ?, ?) RETURNING id`,
         [name, prefix, sortOrder, isActive],
       );
       if (copyFrom) await copySpecFields(conn, copyFrom, result.insertId);
@@ -257,7 +258,7 @@ assetCategoriesRouter.post(
     const result = await execute(
       `INSERT INTO asset_spec_fields
          (category_id, label, field_key, field_type, options, unit, is_required, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       [
         req.params.id,
         label,

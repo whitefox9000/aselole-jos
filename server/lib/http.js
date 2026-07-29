@@ -44,18 +44,42 @@ export const required = (value, field) => {
   return v;
 };
 
-/** Translates MySQL driver errors into readable API errors. */
+/**
+ * Translates database driver errors into readable API errors.
+ *
+ * Postgres reports SQLSTATE codes; the MySQL names are kept alongside them so
+ * the messages survive if anything is ever pointed back at MySQL.
+ */
 export function translateDbError(error) {
-  if (error?.code === 'ER_DUP_ENTRY') {
+  const code = error?.code;
+
+  // 23505 unique_violation
+  if (code === '23505' || code === 'ER_DUP_ENTRY') {
     return conflict('That value already exists. Use a different one.');
   }
-  if (error?.code === 'ER_ROW_IS_REFERENCED_2') {
+  // 23503 foreign_key_violation - which side failed depends on the statement.
+  if (code === '23503') {
+    return error.detail?.includes('is still referenced')
+      ? conflict(
+          'This record is still used by other data and cannot be deleted.',
+        )
+      : badRequest('A referenced record does not exist.');
+  }
+  if (code === 'ER_ROW_IS_REFERENCED_2') {
     return conflict(
       'This record is still used by other data and cannot be deleted.',
     );
   }
-  if (error?.code === 'ER_NO_REFERENCED_ROW_2') {
+  if (code === 'ER_NO_REFERENCED_ROW_2') {
     return badRequest('A referenced record does not exist.');
+  }
+  // 23514 check_violation - the status / field_type CHECK constraints.
+  if (code === '23514') {
+    return badRequest('That value is not one of the allowed options.');
+  }
+  // 23502 not_null_violation
+  if (code === '23502') {
+    return badRequest(`${error.column || 'A required field'} is required.`);
   }
   return error;
 }

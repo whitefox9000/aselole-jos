@@ -1,61 +1,58 @@
 /**
- * Creates the database, applies db/schema.sql and inserts the single owner
- * account. Nothing else is inserted - every list in the app starts empty.
+ * Applies db/schema.postgres.sql and inserts the single owner account.
+ * Nothing else is inserted - every list in the app starts empty.
  *
  *   npm run setup            # keeps existing data, only adds what is missing
  *   npm run setup -- --fresh # drops and rebuilds every table
+ *
+ * Unlike the MySQL version this does not create the database: on Supabase the
+ * `postgres` database already exists and cannot be created from a client.
  */
 import 'dotenv/config';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
-import mysql from 'mysql2/promise';
+import { execute, pool, query, queryOne } from '../lib/db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DB_NAME = process.env.DB_NAME || 'ict_management';
 const fresh = process.argv.includes('--fresh');
 
-const connectionOptions = {
-  host: process.env.DB_HOST || '127.0.0.1',
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  multipleStatements: true,
-};
-
 async function main() {
-  const root = await mysql.createConnection(connectionOptions);
-  await root.query(
-    `CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+  const [{ db, version }] = await query(
+    'SELECT current_database() AS db, version() AS version',
   );
-  await root.end();
-  console.log(`✓ database "${DB_NAME}" ready`);
+  console.log(`✓ connected to "${db}"`);
+  console.log(`  ${version.split(',')[0]}`);
 
-  const db = await mysql.createConnection({
-    ...connectionOptions,
-    database: DB_NAME,
-  });
+  const tables = await query(
+    `SELECT tablename FROM pg_tables
+      WHERE schemaname = 'public' AND tablename IN
+        ('branches','roles','users','departments','asset_categories',
+         'asset_spec_fields','assets','asset_specs','asset_code_counters')`,
+  );
 
-  const [tables] = await db.query('SHOW TABLES');
   if (tables.length && !fresh) {
     console.log(
       `• ${tables.length} table(s) already present - skipping schema (use --fresh to rebuild)`,
     );
   } else {
     const schema = await readFile(
-      path.join(__dirname, '..', 'db', 'schema.sql'),
+      path.join(__dirname, '..', 'db', 'schema.postgres.sql'),
       'utf8',
     );
-    await db.query(schema);
+    // The file is a single script; node-postgres runs multi-statement text
+    // fine as long as it carries no bind parameters.
+    await pool.query(schema);
     console.log('✓ schema applied');
   }
 
   // Baseline role required for the owner account to sign in.
-  await db.query(
+  await execute(
     `INSERT INTO roles (name, slug, description, permissions, is_system)
      VALUES (?, ?, ?, ?, 1)
-     ON DUPLICATE KEY UPDATE permissions = VALUES(permissions), is_system = 1`,
+     ON CONFLICT (slug) DO UPDATE
+       SET permissions = EXCLUDED.permissions, is_system = 1`,
     [
       'Administrator',
       'administrator',
@@ -63,7 +60,7 @@ async function main() {
       JSON.stringify(['*']),
     ],
   );
-  const [[adminRole]] = await db.query(
+  const adminRole = await queryOne(
     'SELECT id FROM roles WHERE slug = ? LIMIT 1',
     ['administrator'],
   );
@@ -77,25 +74,25 @@ async function main() {
   }
 
   const hash = await bcrypt.hash(password, 10);
-  const [existing] = await db.query('SELECT id FROM users WHERE email = ?', [
+  const existing = await queryOne('SELECT id FROM users WHERE email = ?', [
     email,
   ]);
 
-  if (existing.length) {
-    await db.query(
+  if (existing) {
+    await execute(
       'UPDATE users SET name = ?, password_hash = ?, role_id = ?, is_active = 1 WHERE id = ?',
-      [name, hash, adminRole.id, existing[0].id],
+      [name, hash, adminRole.id, existing.id],
     );
     console.log(`✓ owner account updated: ${email}`);
   } else {
-    await db.query(
+    await execute(
       'INSERT INTO users (name, email, password_hash, role_id, is_active) VALUES (?, ?, ?, ?, 1)',
       [name, email, hash, adminRole.id],
     );
     console.log(`✓ owner account created: ${email}`);
   }
 
-  const [[counts]] = await db.query(
+  const [counts] = await query(
     `SELECT
        (SELECT COUNT(*) FROM branches) AS branches,
        (SELECT COUNT(*) FROM asset_categories) AS categories,
@@ -104,10 +101,11 @@ async function main() {
   console.log(
     `\nData: ${counts.branches} branches, ${counts.categories} categories, ${counts.assets} assets.`,
   );
-  await db.end();
+  await pool.end();
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
   console.error('\nSetup failed:', error.message);
+  await pool.end().catch(() => {});
   process.exit(1);
 });
