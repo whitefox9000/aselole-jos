@@ -66,7 +66,20 @@ app.get('/api/health', async (_req, res) => {
     await pool.query('SELECT 1');
     res.json({ status: 'ok', database: 'connected' });
   } catch (error) {
-    res.status(503).json({ status: 'error', database: error.message });
+    // A failed TCP connect arrives as an AggregateError whose own message is
+    // empty, so report the code and the underlying errors too - otherwise the
+    // response is `{"database":""}` and says nothing.
+    const causes = Array.isArray(error.errors)
+      ? error.errors.map((e) => `${e.code || e.name}: ${e.message}`)
+      : undefined;
+    res.status(503).json({
+      status: 'error',
+      database: error.message || error.code || error.name || 'connection failed',
+      code: error.code,
+      host: error.address || error.hostname,
+      port: error.port,
+      causes,
+    });
   }
 });
 

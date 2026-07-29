@@ -33,6 +33,16 @@ types.setTypeParser(20, (value) => (value === null ? null : Number(value)));
 
 const connectionString = process.env.DATABASE_URL?.trim();
 
+// Falling back to localhost in production is never right: it fails as an
+// AggregateError with an empty message, which tells nobody anything. Say so.
+if (!connectionString && process.env.NODE_ENV === 'production') {
+  console.error(
+    'DATABASE_URL is not set. The PostgreSQL build needs it; the old DB_HOST / ' +
+      'DB_USER / DB_PASSWORD variables are ignored.',
+  );
+  process.exit(1);
+}
+
 export const pool = new Pool(
   connectionString
     ? {
