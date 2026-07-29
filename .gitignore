@@ -17,9 +17,13 @@ DEPLOY-ENV.txt
 # --- database dumps ---------------------------------------------------------
 # These carry real rows including users.password_hash. Keep them out of a repo
 # that is shared with other people.
-ict-production-data.sql
-production-setup.sql
-*-data.sql
+#
+# Ignore every .sql at the repository root rather than naming them one by one -
+# an export downloaded from cPanel lands here under whatever the host called it
+# (kdmworks_itasset.sql), which a per-name list will always miss.
+# Schema files live under server/db/ and are unaffected.
+/*.sql
+!/migrate-asset-code-category.sql
 
 # --- release artefacts ------------------------------------------------------
 *.zip

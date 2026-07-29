@@ -1,5 +1,10 @@
 # IT Asset Management
 
+> **Active development is on the [`postgres-migration`](../../tree/postgres-migration)
+> branch**, which moves the database to PostgreSQL on Supabase and carries the
+> current README and deployment guide. This branch is the MySQL version that
+> serves `itasset.kdmworks.id` today; it is kept as the record of what is live.
+
 IT asset inventory and tracking. Metronic (React 19 + Vite + Tailwind 4) front
 end, Express + MySQL API. Nothing is hard-coded or seeded except the owner
 account — every list is empty until you fill it in.
@@ -51,9 +56,10 @@ serve the project folder, including `server/.env`, over HTTP.
 
 ## Going live
 
-See [DEPLOY.md](DEPLOY.md). `node build-deploy.mjs` produces `deploy/`, a single
-Node application that serves both the API and the built front end from one
-origin — ready for cPanel's "Setup Node.js App".
+`node build-deploy.mjs` produces `deploy/`, a single Node application that
+serves both the API and the built front end from one origin — ready for cPanel's
+"Setup Node.js App". The step-by-step guide lives on the `postgres-migration`
+branch as `GO-LIVE-SUPABASE.md`.
 
 ## Asset codes
 
