@@ -115,9 +115,13 @@ export async function applyBranchCodes(conn, branchId, changes, counters) {
  * Compute + apply in one go, for callers that just want the branch left
  * consistent. Silently does nothing when the branch has no format, since those
  * units use the category-prefix scheme and have nothing to rebuild.
+ *
+ * Returns the list of assets whose code actually changed ({ id, from, to }),
+ * so the caller can log renumber events. Empty when nothing changed.
  */
 export async function resyncBranch(conn, branchId) {
   const computed = await computeBranchCodes(conn, branchId);
-  if (!computed) return 0;
-  return applyBranchCodes(conn, branchId, computed.changes, computed.counters);
+  if (!computed) return [];
+  await applyBranchCodes(conn, branchId, computed.changes, computed.counters);
+  return computed.changes.filter((change) => change.changed);
 }

@@ -36,6 +36,7 @@ export const PERMISSION_GROUPS = [
         label: 'Manage Asset Category & Specs',
       },
       { key: 'settings.departments', label: 'Manage Departments' },
+      { key: 'settings.locations', label: 'Manage Locations' },
       { key: 'users.manage', label: 'Manage Users & Role Access' },
     ],
   },

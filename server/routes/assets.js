@@ -2,6 +2,11 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { renderAssetCode, shortCode } from '../lib/asset-code.js';
 import { resyncBranch } from '../lib/asset-code-sync.js';
+import {
+  logRenumbers,
+  recordMovement,
+  snapshotAsset,
+} from '../lib/asset-movement.js';
 import { requirePermission } from '../lib/auth.js';
 import { execute, query, queryOne, transaction } from '../lib/db.js';
 import {
@@ -22,13 +27,34 @@ const ASSET_SELECT = `
          b.name AS branch_name, b.code AS branch_code, b.logo_path AS branch_logo,
          c.name AS category_name, c.prefix AS category_prefix,
          od.name AS department_name, od.code AS department_code,
-         d.name AS holder_department_name
+         d.name AS holder_department_name,
+         loc.name AS location_name
   FROM assets a
   JOIN branches b ON b.id = a.branch_id
   JOIN asset_categories c ON c.id = a.category_id
   JOIN departments od ON od.id = a.department_id
   LEFT JOIN departments d ON d.id = a.holder_department_id
+  LEFT JOIN locations loc ON loc.id = a.location_id
 `;
+
+/**
+ * A location must belong to the unit the asset sits in - otherwise you get a
+ * room from a different hotel. MySQL cannot express that as a foreign key, so
+ * it is checked here. Returns the validated id (or null).
+ */
+async function resolveLocation(conn, locationId, branchId) {
+  const id = toId(locationId);
+  if (!id) return null;
+  const [[row]] = await conn.execute(
+    'SELECT branch_id FROM locations WHERE id = ?',
+    [id],
+  );
+  if (!row) throw badRequest('That location does not exist');
+  if (Number(row.branch_id) !== Number(branchId)) {
+    throw badRequest('That location belongs to a different unit');
+  }
+  return id;
+}
 
 /**
  * Reserves the next running number for a branch + department + category. Runs
@@ -187,7 +213,8 @@ function readBody(body) {
     brand: nullable(body.brand),
     model: nullable(body.model),
     serial_number: nullable(body.serial_number),
-    location: nullable(body.location),
+    // Validated against the branch inside the handler; raw id here.
+    location_id: toId(body.location_id),
     purchase_date: nullable(body.purchase_date),
     purchase_cost: body.purchase_cost === '' ? null : nullable(body.purchase_cost),
     warranty_until: nullable(body.warranty_until),
@@ -267,6 +294,12 @@ assetsRouter.post(
       : null;
 
     const id = await transaction(async (conn) => {
+      const locationId = await resolveLocation(
+        conn,
+        values.location_id,
+        values.branch_id,
+      );
+
       // Generated inside the transaction so the reserved number is rolled back
       // with the row if the insert fails.
       const assetTag =
@@ -280,7 +313,7 @@ assetsRouter.post(
       const [result] = await conn.execute(
         `INSERT INTO assets
            (asset_tag, qr_token, name, branch_id, category_id, department_id, status,
-            holder_name, holder_department_id, brand, model, serial_number, location,
+            holder_name, holder_department_id, brand, model, serial_number, location_id,
             purchase_date, purchase_cost, warranty_until, notes)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
@@ -296,7 +329,7 @@ assetsRouter.post(
           values.brand,
           values.model,
           values.serial_number,
-          values.location,
+          locationId,
           values.purchase_date,
           values.purchase_cost,
           values.warranty_until,
@@ -304,6 +337,17 @@ assetsRouter.post(
         ],
       );
       await saveSpecs(conn, result.insertId, body.specs);
+
+      // Seed the timeline so history has a starting point rather than beginning
+      // at the first move.
+      await recordMovement(conn, {
+        assetId: result.insertId,
+        kind: 'move',
+        movedBy: req.user?.id ?? null,
+        before: null,
+        after: await snapshotAsset(conn, result.insertId),
+        note: 'Registered',
+      });
       return result.insertId;
     });
 
@@ -326,16 +370,26 @@ assetsRouter.put(
     // The code is built from unit + department + category, so moving the asset
     // between any of them makes its old code wrong - and leaves a hole in the
     // group it came from.
+    const branchChanged =
+      Number(existing.branch_id) !== Number(values.branch_id);
     const regrouped =
-      Number(existing.branch_id) !== Number(values.branch_id) ||
+      branchChanged ||
       Number(existing.department_id) !== Number(values.department_id) ||
       Number(existing.category_id) !== Number(values.category_id);
+    const movedBy = req.user?.id ?? null;
 
     await transaction(async (conn) => {
+      const before = await snapshotAsset(conn, id);
+      const locationId = await resolveLocation(
+        conn,
+        values.location_id,
+        values.branch_id,
+      );
+
       await conn.execute(
         `UPDATE assets SET name = ?, branch_id = ?, category_id = ?, department_id = ?,
                 status = ?, holder_name = ?, holder_department_id = ?, brand = ?, model = ?,
-                serial_number = ?, location = ?, purchase_date = ?, purchase_cost = ?,
+                serial_number = ?, location_id = ?, purchase_date = ?, purchase_cost = ?,
                 warranty_until = ?, notes = ?
           WHERE id = ?`,
         [
@@ -349,7 +403,7 @@ assetsRouter.put(
           values.brand,
           values.model,
           values.serial_number,
-          values.location,
+          locationId,
           values.purchase_date,
           values.purchase_cost,
           values.warranty_until,
@@ -359,6 +413,7 @@ assetsRouter.put(
       );
       await saveSpecs(conn, id, body.specs);
 
+      const renumbers = [];
       if (regrouped) {
         // Renumber both sides: the group it left closes its gap, the group it
         // joined takes it in creation order. Both branches when it moved unit.
@@ -367,9 +422,35 @@ assetsRouter.put(
           String(values.branch_id),
         ]);
         for (const affected of branches) {
-          await resyncBranch(conn, affected);
+          renumbers.push(...(await resyncBranch(conn, affected)));
         }
       }
+
+      // An edit can also move an asset. Log it so the timeline is complete no
+      // matter which dialog was used; the asset's own code change is captured
+      // here, the others as renumbers.
+      const after = await snapshotAsset(conn, id);
+      const moved =
+        branchChanged ||
+        Number(existing.department_id) !== Number(values.department_id) ||
+        String(existing.location_id ?? '') !== String(locationId ?? '') ||
+        String(existing.holder_name ?? '') !== String(values.holder_name ?? '') ||
+        existing.status !== values.status;
+      if (moved) {
+        await recordMovement(conn, {
+          assetId: id,
+          kind: branchChanged ? 'transfer' : 'move',
+          movedBy,
+          before,
+          after,
+          note: 'Edited',
+        });
+      }
+      await logRenumbers(conn, {
+        changes: renumbers,
+        movedBy,
+        excludeId: moved ? Number(id) : null,
+      });
     });
 
     const asset = await queryOne(`${ASSET_SELECT} WHERE a.id = ?`, [id]);
@@ -388,11 +469,145 @@ assetsRouter.delete(
     if (!existing) throw notFound('Asset not found');
 
     await transaction(async (conn) => {
+      // The movement rows are removed with the asset (FK cascade), so nothing
+      // to log for the deleted asset itself.
       await conn.execute('DELETE FROM assets WHERE id = ?', [req.params.id]);
-      // Close the hole the deletion leaves, so each group stays 01, 02, 03.
-      await resyncBranch(conn, existing.branch_id);
+      // Close the hole the deletion leaves, so each group stays 01, 02, 03,
+      // and record why the survivors' codes changed.
+      const renumbers = await resyncBranch(conn, existing.branch_id);
+      await logRenumbers(conn, { changes: renumbers, movedBy: req.user?.id ?? null });
     });
 
     res.json({ success: true });
+  }),
+);
+
+/**
+ * Moves an asset: a new location, owning department, holder or status, and -
+ * as a transfer - a new unit. Changing the unit or owning department re-issues
+ * the code (the QR token is untouched, so old stickers still resolve), which
+ * also renumbers the groups it left and joined. Every change is logged.
+ */
+assetsRouter.post(
+  '/:id/move',
+  requirePermission('assets.manage'),
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    const existing = await queryOne('SELECT * FROM assets WHERE id = ?', [id]);
+    if (!existing) throw notFound('Asset not found');
+
+    const body = req.body || {};
+    const branchId = toId(body.branch_id) || Number(existing.branch_id);
+    const departmentId =
+      toId(body.department_id) || Number(existing.department_id);
+    const status = body.status || existing.status;
+    if (!STATUSES.includes(status)) throw badRequest('Unknown asset status');
+
+    const holderName = status === 'in_use' ? nullable(body.holder_name) : null;
+    if (status === 'in_use' && !holderName) {
+      throw badRequest('Tell us who is using this asset');
+    }
+    const holderDeptId =
+      status === 'in_use' ? toId(body.holder_department_id) : null;
+
+    const isTransfer = branchId !== Number(existing.branch_id);
+    const regrouped =
+      isTransfer || departmentId !== Number(existing.department_id);
+
+    const department = await queryOne('SELECT id FROM departments WHERE id = ?', [
+      departmentId,
+    ]);
+    if (!department) throw badRequest('Owning department does not exist');
+    if (isTransfer) {
+      const branch = await queryOne('SELECT id FROM branches WHERE id = ?', [
+        branchId,
+      ]);
+      if (!branch) throw badRequest('Unit / branch does not exist');
+    }
+
+    const movedBy = req.user?.id ?? null;
+    const note = nullable(body.note);
+
+    await transaction(async (conn) => {
+      const before = await snapshotAsset(conn, id);
+      // The location must belong to the unit the asset ends up in.
+      const locationId = await resolveLocation(conn, body.location_id, branchId);
+
+      await conn.execute(
+        `UPDATE assets SET branch_id = ?, department_id = ?, location_id = ?,
+                status = ?, holder_name = ?, holder_department_id = ?
+          WHERE id = ?`,
+        [branchId, departmentId, locationId, status, holderName, holderDeptId, id],
+      );
+
+      const renumbers = [];
+      if (regrouped) {
+        const affected = new Set([
+          String(existing.branch_id),
+          String(branchId),
+        ]);
+        for (const b of affected) {
+          renumbers.push(...(await resyncBranch(conn, b)));
+        }
+
+        // A branch with no code format is not renumbered by resync, so a
+        // transfer into one leaves the old branch's code behind. Give the
+        // moved asset a fresh category-prefix tag in that case.
+        const [[dest]] = await conn.execute(
+          'SELECT asset_code_format FROM branches WHERE id = ?',
+          [branchId],
+        );
+        if (!(dest?.asset_code_format || '').trim()) {
+          const newTag = await generateAssetCode(conn, {
+            branchId,
+            departmentId,
+            categoryId: existing.category_id,
+          });
+          await conn.execute('UPDATE assets SET asset_tag = ? WHERE id = ?', [
+            newTag,
+            id,
+          ]);
+        }
+      }
+
+      const after = await snapshotAsset(conn, id);
+      await recordMovement(conn, {
+        assetId: id,
+        kind: isTransfer ? 'transfer' : 'move',
+        movedBy,
+        before,
+        after,
+        note,
+      });
+      await logRenumbers(conn, {
+        changes: renumbers,
+        movedBy,
+        excludeId: Number(id),
+      });
+    });
+
+    const asset = await queryOne(`${ASSET_SELECT} WHERE a.id = ?`, [id]);
+    res.json({ data: { ...asset, specs: await loadSpecs(id) } });
+  }),
+);
+
+/** The movement timeline for an asset, newest first. */
+assetsRouter.get(
+  '/:id/movements',
+  asyncHandler(async (req, res) => {
+    const asset = await queryOne('SELECT id FROM assets WHERE id = ?', [
+      req.params.id,
+    ]);
+    if (!asset) throw notFound('Asset not found');
+
+    const rows = await query(
+      `SELECT m.*, u.name AS moved_by_name
+         FROM asset_movements m
+         LEFT JOIN users u ON u.id = m.moved_by
+        WHERE m.asset_id = ?
+        ORDER BY m.moved_at DESC, m.id DESC`,
+      [req.params.id],
+    );
+    res.json({ data: rows });
   }),
 );
